@@ -49,3 +49,7 @@ ai-apply:
 
 ai-repair-last:
 	bash scripts/ai/enqueue_repair_last_failure.sh
+
+.PHONY: preservation-check
+preservation-check:
+	@python3 scripts/ci/restic_preservation.py --compression "$${ARK_COMPRESSION:-off}"
