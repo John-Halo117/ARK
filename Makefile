@@ -52,4 +52,4 @@ ai-repair-last:
 
 .PHONY: preservation-check
 preservation-check:
-	@python3 scripts/ci/restic_preservation.py
+	@python3 scripts/ci/restic_preservation.py --compression "$${ARK_COMPRESSION:-off}"

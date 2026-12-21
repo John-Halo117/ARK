@@ -1,11 +1,13 @@
 """Local synthetic Restic acceptance. No input paths, production settings or retention.
 
 Budget: four small backups, <128 MiB fixture storage, 256 MiB Go soft heap
-limit, 60 s per native call. Keep the private scratch tree for independent recovery.
+limit, 60 s per native call except 600 s for verified restore. Keep the private scratch tree for independent recovery.
 """
 from __future__ import annotations
 
-import hashlib
+import argparse
+import resource
+from restic_restore import inventory, manifest, restore
 import json
 import os
 from pathlib import Path
@@ -24,17 +26,8 @@ def require(condition: bool, message: str) -> None:
         raise RuntimeError(message)
 
 
-def inventory(root: Path) -> dict[str, str]:
-    files = {}
-    for path in root.rglob("*"):
-        require(not path.is_symlink(), "unexpected link")
-        if path.is_file():
-            files[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
-    return files
-
-
 class Fixture:
-    def __init__(self) -> None:
+    def __init__(self, compression: str) -> None:
         binary = shutil.which("restic")
         if not binary:
             raise FileNotFoundError("restic required on PATH")
@@ -48,7 +41,7 @@ class Fixture:
         self.options = dict(cwd=self.source, env={"HOME": str(self.root), "GOMAXPROCS": "2",
                                                 "GOMEMLIMIT": "256MiB"})
         self.cmd = [str(Path(binary).resolve()), "--repo", "local:" + str(self.repo),
-                    "--password-file", str(key), "--no-cache", "--compression", "off", "--json"]
+                    "--password-file", str(key), "--no-cache", "--compression", compression, "--json"]
 
     def run(self, *args: str) -> str:
         result = subprocess.run([*self.cmd, *args], **self.options, capture_output=True,
@@ -69,6 +62,7 @@ class Fixture:
         require(logical == summary["total_bytes_processed"], "incomplete source coverage")
         return {"snapshot": summary["snapshot_id"], "logical_bytes": logical,
                 "data_blobs_added": summary["data_blobs"], "backup_seconds": round(duration, 3),
+                "allocated_file_bytes": sum(p.stat().st_blocks * 512 for p in self.repo.rglob("*") if p.is_file()),
                 "repo_bytes": sum(p.stat().st_size for p in self.repo.rglob("*") if p.is_file())}
 
     def interrupt(self) -> int:
@@ -93,18 +87,21 @@ class Fixture:
                 if child.poll() is None:
                     child.kill()
 
-    def restore(self, snapshot: str, name: str, expected: dict[str, str]) -> float:
+    def restore(self, snapshot: str, name: str, expected: dict[str, Any]) -> float:
         target = self.root / name
-        target.mkdir()
+        record = self.root / (snapshot + ".json")
+        if not record.exists():
+            record.write_bytes(manifest(snapshot, expected))
         start = time.monotonic()
-        self.run("restore", snapshot, "--target", str(target), "--verify", "--overwrite", "never")
+        restore(self.repo, self.root / "fixture.key", snapshot, record, target)
         elapsed = time.monotonic() - start
         require(inventory(target) == expected and bool(expected), "restored path or byte mismatch")
         return round(elapsed, 3)
 
 
-def exercise() -> dict[str, Any]:
-    f = Fixture()
+def exercise(compression: str) -> dict[str, Any]:
+    start = time.monotonic()
+    f = Fixture(compression)
     version = json.loads(f.run("version"))["version"]
     f.run("init", "--repository-version", "2")
     src = f.source
@@ -149,9 +146,14 @@ def exercise() -> dict[str, Any]:
         raise RuntimeError("reused occupied restore target")
     fresh = f.restore(rows[-1]["snapshot"], "independent", expected[-1])
     require(inventory(src) == expected[-1], "source changed")
-    return {"status": "verified", "restic": version, "scratch": str(f.root), "compression": "off",
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return {"elapsed_seconds": round(time.monotonic()-start, 3), "peak_child_rss_kib": usage.ru_maxrss,
+            "child_cpu_seconds": round(usage.ru_utime + usage.ru_stime, 3),
+            "status": "verified", "restic": version, "scratch": str(f.root), "compression": compression,
             "interrupted_exit": code, "snapshots": rows, "fresh_restore_seconds": fresh}
 
 
 if __name__ == "__main__":
-    print(json.dumps(exercise(), indent=2))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--compression", choices=("off", "auto"), default="off")
+    print(json.dumps(exercise(parser.parse_args().compression), indent=2))

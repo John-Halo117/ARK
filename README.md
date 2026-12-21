@@ -519,3 +519,31 @@ docker compose -f docker-compose.yml config
 This workspace now prefers cross-links over repeated prose. If a concept already
 has a canonical file, add a reference to that file instead of creating a second
 version of the same explanation.
+
+## Opt-in Restic working copy (Linux)
+
+Use Python 3.11+, a trusted local Restic repository and a filesystem supporting
+Linux atomic no-replace rename. Tested with Restic 0.20.0. Run
+`make preservation-check` or `ARK_COMPRESSION=auto make preservation-check`
+for synthetic checks. Each retains a separate scratch tree and disposable key.
+
+For a snapshot taken with `restic backup .`, keep the source quiescent through
+manifest capture. Use the full 64-character snapshot ID. Keep the resulting
+manifest independently protected outside the source and repository. It contains
+filenames and hashes. Its integrity depends on that trusted storage.
+
+```sh
+python3 scripts/ci/restic_restore.py --snapshot "$SNAPSHOT" --manifest "$MANIFEST" --capture "$SOURCE"
+python3 scripts/ci/restic_restore.py --snapshot "$SNAPSHOT" --manifest "$MANIFEST" \
+  --repo "$REPO" --password-file "$KEY_FILE" --destination "$NEW_DIRECTORY"
+```
+
+The second command requires only the repository, key, trusted manifest and ID.
+Choose a new path under a trusted owner-controlled directory with enough room
+for the whole snapshot. Restic verifies the staged restore. ARK checks all
+descendant paths, types, mode bits, numeric owners and groups, nanosecond mtimes,
+file sizes and SHA-256 digests before publishing. The root is private. Edits
+are local to the copy. Links, special files, extended attributes, special mode
+bits, empty trees and trees above 50,000 entries or 16 MiB of manifest are
+unsupported. The native restore timeout is 600 seconds. A mismatch or occupied
+target prevents publication. A hard stop can leave private staging files.
